@@ -6,8 +6,8 @@ import 'package:permission_handler/permission_handler.dart';
 /// Android permission matrix:
 ///   API 18–22  : No runtime permissions needed (declared in manifest)
 ///   API 23–30  : ACCESS_FINE_LOCATION (BLE scan requirement)
-///   API 31–32  : BLUETOOTH_SCAN + BLUETOOTH_CONNECT
-///   API 33+    : BLUETOOTH_SCAN (neverForLocation) + BLUETOOTH_CONNECT
+///   API 31+    : BLUETOOTH_SCAN + BLUETOOTH_CONNECT + Location
+///                (no neverForLocation — OEMs hide scan results with it)
 ///
 /// iOS: handled automatically by CoreBluetooth via Info.plist keys.
 ///   NSBluetoothAlwaysUsageDescription is required for the App Store.
@@ -45,7 +45,7 @@ class PermissionService {
     if (!Platform.isAndroid) return [];
     final sdk = androidSdkInt;
     if (sdk >= 31) {
-      return [Permission.bluetoothScan, Permission.bluetoothConnect];
+      return [Permission.bluetoothScan, Permission.bluetoothConnect, Permission.locationWhenInUse];
     } else {
       return [Permission.locationWhenInUse];
     }
@@ -60,8 +60,8 @@ class PermissionService {
     if (!Platform.isAndroid) return [];
     final sdk = androidSdkInt;
     if (sdk >= 31) {
-      // Android 12+ — no location needed for pure BLE with neverForLocation flag
-      return [Permission.bluetoothScan, Permission.bluetoothConnect];
+      // Android 12+ — location too: OEMs gate scan results behind it (v1.0.0 bug)
+      return [Permission.bluetoothScan, Permission.bluetoothConnect, Permission.locationWhenInUse];
     } else {
       // Android 6–11 — location required by the OS to run BLE scans
       return [Permission.locationWhenInUse];
@@ -105,8 +105,8 @@ class PermissionService {
           'and send commands to paired devices.';
     }
     if (p == Permission.location || p == Permission.locationWhenInUse) {
-      return 'Android requires location permission to scan for BLE devices\n'
-          'on older OS versions. Your location is never stored or shared.';
+      return 'Android/OEMs hide BLE scan results without Location permission\n'
+          'and the Location toggle on. Your location is never stored.';
     }
     return 'Required for BLE functionality.';
   }
