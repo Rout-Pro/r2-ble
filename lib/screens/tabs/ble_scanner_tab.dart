@@ -7,6 +7,8 @@ import 'package:lottie/lottie.dart';
 
 import '../../ble_theme.dart';
 import '../../services/ble_log_service.dart';
+import '../../services/ble_scan_engine.dart';
+import '../../services/permission_service.dart';
 
 // ══════════════════════════════════════════════════════════════
 // SCANNER TAB – nRF Connect-style BLE scanner
@@ -33,8 +35,8 @@ class _BleScannerTabState extends State<BleScannerTab>
   @override
   bool get wantKeepAlive => true;
   bool _isScanning = false;
-  bool _filterDuplicates = true;
-  int _scanTimeout = 10;
+  bool _filterDuplicates = false; // allow duplicates: live RSSI updates
+  int _scanTimeout = 30;
   String _nameFilter = '';
   int? _rssiFilter;
   AndroidScanMode _scanMode = AndroidScanMode.lowLatency;
@@ -54,6 +56,9 @@ class _BleScannerTabState extends State<BleScannerTab>
   String? _alertTargetId;
   int? _alertThreshold;
   DateTime _lastAlertTime = DateTime.fromMillisecondsSinceEpoch(0);
+  ScanEnvironment? _env;
+  String? _scanError;
+  bool _scanFinishedEmpty = false;
 
   void _showMonitorDialog(String id) {
     int threshold = -80;
@@ -110,6 +115,7 @@ class _BleScannerTabState extends State<BleScannerTab>
     // Auto-start scan similar to nRF Connect when opened, but ONLY if BT is on!
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
+      await _refreshEnv();
       final state = await FlutterBluePlus.adapterState.first;
       if (state == BluetoothAdapterState.on && mounted) {
         _startScan();
@@ -137,7 +143,67 @@ class _BleScannerTabState extends State<BleScannerTab>
     super.dispose();
   }
 
+
+  Future<void> _refreshEnv() async {
+    final env = await BleScanEngine.environment();
+    if (mounted) setState(() => _env = env);
+  }
+
+  Future<void> _fixBlocker(ScanBlocker b) async {
+    switch (b) {
+      case ScanBlocker.bluetoothOff:
+        try {
+          await FlutterBluePlus.turnOn();
+        } catch (_) {
+          await BleScanEngine.openBluetoothSettings();
+        }
+        break;
+      case ScanBlocker.locationServicesOff:
+        await BleScanEngine.openLocationSettings();
+        break;
+      case ScanBlocker.scanPermission:
+      case ScanBlocker.connectPermission:
+      case ScanBlocker.locationPermission:
+        final ok = await PermissionService.areAllGranted();
+        if (!ok && await PermissionService.anyPermanentlyDenied()) {
+          await PermissionService.openSettings();
+        }
+        break;
+    }
+    await Future.delayed(const Duration(milliseconds: 600));
+    await _refreshEnv();
+    if (mounted && (_env?.canScan ?? false)) _startScan();
+  }
+
+  /// Preflight: permissions -> adapter -> location services.
+  /// Returns true when a scan may start. Blockers are shown in the UI
+  /// banner with a fix button instead of silently returning zero results.
+  Future<bool> _preflight() async {
+    await PermissionService.areAllGranted();
+    await _refreshEnv();
+    var env = _env;
+    if (env != null && !env.bluetoothOn) {
+      try {
+        await FlutterBluePlus.turnOn();
+      } catch (_) {}
+      await _refreshEnv();
+      env = _env;
+    }
+    if (env != null && env.blockers.isNotEmpty) {
+      widget.logService.warning(
+        'Scan blocked: ${env.blockers.map((b) => b.title).join(', ')}',
+        tag: 'SCAN',
+      );
+      if (mounted) setState(() => _scanError = env!.blockers.first.title);
+      return false;
+    }
+    if (mounted) setState(() => _scanError = null);
+    return true;
+  }
+
   Future<void> _startScan() async {
+    if (!await _preflight()) return;
+    _scanFinishedEmpty = false;
     _results.clear();
     _seenCount.clear();
     _discoveryTime.clear();
@@ -196,23 +262,39 @@ class _BleScannerTabState extends State<BleScannerTab>
           }
         }
         if (mounted) setState(() {});
+      }, onError: (Object e) {
+        widget.logService.error('Scan stream error: $e', tag: 'SCAN');
+        if (mounted) setState(() => _scanError = friendlyScanError(e));
       });
 
+      // No filters by default, low-latency, all PHYs (legacy+extended),
+      // fine-location declared so OEMs do not hide results.
       await FlutterBluePlus.startScan(
         timeout: Duration(seconds: _scanTimeout),
         continuousUpdates: !_filterDuplicates,
         androidScanMode: _scanMode,
-        //withServices: [Guid('5d321206')]
+        androidLegacy: false,
+        androidUsesFineLocation: true,
+        androidCheckLocationServices: false, // checked in _preflight with fix UI
       );
+      // When the timeout ends with nothing found, explain why + bonded list.
+      Future.delayed(Duration(seconds: _scanTimeout + 1), () async {
+        await _refreshEnv();
+        if (mounted && !_isScanning && _results.isEmpty) {
+          setState(() => _scanFinishedEmpty = true);
+        }
+      });
     } catch (e) {
       widget.logService.error('Scan failed: $e', tag: 'SCAN');
       if (mounted) {
+        setState(() => _scanError = friendlyScanError(e));
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           backgroundColor: BleTheme.accentRed.withValues(alpha: 0.9),
-          content: Text('Scan error: $e',
+          content: Text(friendlyScanError(e),
               style: const TextStyle(color: Colors.white)),
         ));
       }
+      await _refreshEnv();
     }
   }
 
@@ -259,8 +341,120 @@ class _BleScannerTabState extends State<BleScannerTab>
       children: [
         _buildToolbar(),
         if (_showFilters) _buildFilters(),
+        _buildBlockerBanner(),
         _buildStatsBar(),
         Expanded(child: _buildDeviceList()),
+      ],
+    );
+  }
+
+
+  Widget _buildBlockerBanner() {
+    final env = _env;
+    final blockers = env?.blockers ?? const <ScanBlocker>[];
+    if (blockers.isEmpty && _scanError == null) return const SizedBox.shrink();
+    final b = blockers.isNotEmpty ? blockers.first : null;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: BleTheme.accentOrange.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: BleTheme.accentOrange.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.warning_amber_rounded,
+              color: BleTheme.accentOrange, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(b?.title ?? _scanError ?? '',
+                    style: const TextStyle(
+                        color: BleTheme.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13)),
+                const SizedBox(height: 2),
+                Text(b?.detail ?? '',
+                    style: const TextStyle(
+                        color: BleTheme.textSecondary, fontSize: 12)),
+              ],
+            ),
+          ),
+          if (b != null)
+            TextButton(
+              onPressed: () => _fixBlocker(b),
+              child: Text(b.fixLabel),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bondedSection() {
+    final bonded = _env?.bondedDevices ?? const <BondedDevice>[];
+    if (bonded.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(4, 14, 4, 8),
+          child: Text('PAIRED DEVICES (BONDED)',
+              style: TextStyle(
+                  color: BleTheme.textSecondary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6)),
+        ),
+        for (final d in bonded)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: BleTheme.surfaceCard,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: BleTheme.surfaceBorder),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  d.isClassicAudio
+                      ? Icons.headphones_rounded
+                      : Icons.bluetooth_connected_rounded,
+                  color: BleTheme.accentGreen,
+                  size: 22,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(d.displayName,
+                          style: const TextStyle(
+                              color: BleTheme.textPrimary,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14)),
+                      Text('${d.address} · ${d.typeLabel}',
+                          style: const TextStyle(
+                              color: BleTheme.textSecondary, fontSize: 12)),
+                      if (d.isClassicAudio)
+                        const Text(
+                            'Classic audio — will not appear in BLE scan while paired/connected. Pairing mode me dalo to scan me dikhega.',
+                            style: TextStyle(
+                                color: BleTheme.textMuted, fontSize: 11)),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => widget.onConnectTap(d.address),
+                  child: const Text('Inspect'),
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -291,9 +485,8 @@ class _BleScannerTabState extends State<BleScannerTab>
               : StreamBuilder<BluetoothAdapterState>(
             stream: FlutterBluePlus.adapterState,
             builder: (context, snap) {
-              final isOn = snap.data == BluetoothAdapterState.on;
               return ElevatedButton.icon(
-                onPressed: isOn ? _startScan : null,
+                onPressed: _startScan, // preflight prompts BT/permissions
                 icon: const Icon(Icons.radar, size: 18),
                 label: const Text('SCAN'),
                 style: ElevatedButton.styleFrom(
@@ -597,7 +790,7 @@ class _BleScannerTabState extends State<BleScannerTab>
           final isOn = snap.data == BluetoothAdapterState.on;
 
           if (!isOn && !_isScanning && _sorted.isEmpty) {
-            return const Center(
+            return Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -612,48 +805,82 @@ class _BleScannerTabState extends State<BleScannerTab>
                   Text('Permissions missing or Bluetooth is OFF.',
                       style: TextStyle(
                           color: BleTheme.textSecondary, fontSize: 14)),
+                  SizedBox(height: 14),
+                  ElevatedButton.icon(
+                    onPressed: _startScan,
+                    icon: Icon(Icons.bluetooth_rounded, size: 18),
+                    label: Text('FIX & SCAN'),
+                  ),
                 ],
               ),
             );
           }
 
           if (_sorted.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _isScanning ? Icons.radar : Icons.bluetooth_disabled,
-                    size: 64,
-                    color: BleTheme.textMuted,
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
+            return ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              children: [
+                const SizedBox(height: 36),
+                Icon(
+                  _isScanning ? Icons.radar : Icons.bluetooth_disabled,
+                  size: 64,
+                  color: BleTheme.textMuted,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  _isScanning
+                      ? 'Scanning for devices…'
+                      : 'No device found',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: BleTheme.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
                     _isScanning
-                        ? 'Scanning for devices…'
-                        : 'Tap SCAN to start discovery',
+                        ? 'BLE advertising devices will appear here with RSSI.'
+                        : emptyScanGuidance(
+                            bondedCount: _env?.bondedDevices.length ?? 0),
+                    textAlign: TextAlign.center,
                     style: const TextStyle(
-                        color: BleTheme.textSecondary, fontSize: 14),
+                        color: BleTheme.textSecondary, fontSize: 13),
+                  ),
+                ),
+                if (!_isScanning) ...[
+                  const SizedBox(height: 14),
+                  Center(
+                    child: ElevatedButton.icon(
+                      onPressed: _startScan,
+                      icon: const Icon(Icons.radar, size: 18),
+                      label: const Text('SCAN AGAIN'),
+                    ),
                   ),
                 ],
-              ),
+                _bondedSection(),
+              ],
             );
           }
 
-          return ListView.builder(
+          return ListView(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            itemCount: _sorted.length,
-            itemBuilder: (context, index) =>
+            children: [
+              for (final r in _sorted)
                 _DeviceCard(
-                  result: _sorted[index],
-                  seenCount:
-                  _seenCount[_sorted[index].device.remoteId.toString()] ?? 1,
+                  result: r,
+                  seenCount: _seenCount[r.device.remoteId.toString()] ?? 1,
                   onConnectTap: widget.onConnectTap,
                   onDiagnoseTap: widget.onDiagnoseTap,
                   onMonitorTap: _showMonitorDialog,
-                  isMonitoring: _alertTargetId == _sorted[index].device.remoteId.toString(),
+                  isMonitoring:
+                      _alertTargetId == r.device.remoteId.toString(),
                   logService: widget.logService,
                 ),
+              _bondedSection(),
+            ],
           );
         }
     );
