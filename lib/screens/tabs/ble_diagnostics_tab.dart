@@ -10,6 +10,8 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../ble_theme.dart';
 import '../../services/ble_log_service.dart';
+import '../../services/ble_scan_engine.dart';
+import '../../services/permission_service.dart';
 
 // ══════════════════════════════════════════════════════════════
 // DIAGNOSTICS TAB
@@ -217,10 +219,14 @@ class _DiagController extends ChangeNotifier {
                 }
               }
             });
+            await PermissionService.areAllGranted();
             await FlutterBluePlus.startScan(
               withRemoteIds: [_deviceRemoteId],
               timeout: const Duration(seconds: 8),
-              //withServices: [Guid('5d321206')],
+              androidScanMode: AndroidScanMode.lowLatency,
+              androidLegacy: false,
+              androidUsesFineLocation: true,
+              androidCheckLocationServices: false,
             );
             await Future.delayed(const Duration(seconds: 9));
             await scanSub.cancel();
@@ -494,6 +500,7 @@ class _BleDiagnosticsTabState extends State<BleDiagnosticsTab>
   bool _scanBeforeConnect = false;
 
   final ScrollController _scrollCtrl = ScrollController();
+  ScanEnvironment? _env;
 
   @override
   void initState() {
@@ -505,6 +512,9 @@ class _BleDiagnosticsTabState extends State<BleDiagnosticsTab>
       _deviceIdCtrl.text = id;
     }
     _ctrl = _DiagController();
+    BleScanEngine.environment().then((e) {
+      if (mounted) setState(() => _env = e);
+    });
     _ctrl.addListener(() {
       if (mounted) {
         setState(() {});
@@ -563,6 +573,8 @@ class _BleDiagnosticsTabState extends State<BleDiagnosticsTab>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          _buildEnvCard(),
+          const SizedBox(height: 12),
           _buildInputCard(),
           const SizedBox(height: 12),
           _buildControlCard(),
@@ -570,6 +582,85 @@ class _BleDiagnosticsTabState extends State<BleDiagnosticsTab>
           _buildStatsRow(),
           const SizedBox(height: 12),
           _buildLogsCard(),
+        ],
+      ),
+    );
+  }
+
+
+  Widget _buildEnvCard() {
+    final env = _env;
+    Widget row(String label, bool? ok, String value) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(children: [
+            Icon(
+              ok == null
+                  ? Icons.help_outline_rounded
+                  : ok
+                      ? Icons.check_circle_rounded
+                      : Icons.cancel_rounded,
+              size: 16,
+              color: ok == null
+                  ? BleTheme.textMuted
+                  : ok
+                      ? BleTheme.accentGreen
+                      : BleTheme.accentRed,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(label,
+                    style: const TextStyle(
+                        color: BleTheme.textSecondary, fontSize: 13))),
+            Text(value,
+                style: const TextStyle(
+                    color: BleTheme.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600)),
+          ]),
+        );
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Expanded(child: _sectionTitle('Scan Environment', Icons.radar_rounded)),
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded,
+                  color: BleTheme.textSecondary, size: 18),
+              tooltip: 'Refresh',
+              onPressed: () async {
+                final e = await BleScanEngine.environment();
+                if (mounted) setState(() => _env = e);
+              },
+            ),
+          ]),
+          const SizedBox(height: 8),
+          if (env == null)
+            const Text('Checking adapter / permissions / location…',
+                style: TextStyle(color: BleTheme.textSecondary, fontSize: 13))
+          else ...[
+            row('Bluetooth adapter', env.bluetoothOn,
+                env.bluetoothOn ? 'ON' : 'OFF'),
+            row('Nearby devices (scan) permission', env.scanPermission,
+                env.scanPermission ? 'Granted' : 'Missing'),
+            row('Bluetooth connect permission', env.connectPermission,
+                env.connectPermission ? 'Granted' : 'Missing'),
+            row('Location permission', env.locationPermission,
+                env.locationPermission ? 'Granted' : 'Missing'),
+            row('Location services (GPS toggle)', env.locationServicesOn,
+                env.locationServicesOn ? 'ON' : 'OFF — scan will be empty'),
+            row('Paired (bonded) devices', env.bondedDevices.isNotEmpty,
+                '${env.bondedDevices.length}'),
+            row('Android API level', true, '${env.sdk}'),
+            if (env.blockers.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Blocker: ${env.blockers.first.title} — ${env.blockers.first.detail}',
+                style: const TextStyle(
+                    color: BleTheme.accentOrange, fontSize: 12),
+              ),
+            ],
+          ],
         ],
       ),
     );
