@@ -8,10 +8,9 @@ void main() {
   testWidgets('R2 BLE boots without crashing', (WidgetTester tester) async {
     await tester.pumpWidget(const BleExplorerRoot(skipOnboarding: true));
     expect(find.byType(MaterialApp), findsOneWidget);
-    // Advance past splash/entry animations, then dispose the tree so
-    // no animation/scan timers are left pending.
-    await tester.pump(const Duration(seconds: 3));
+    // Stay on splash: flutter_blue_plus has no test-platform implementation,
+    // so entering Home in a widget test throws UnsupportedError.
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 35));
+    await tester.pump(const Duration(seconds: 5));
   });
 }
