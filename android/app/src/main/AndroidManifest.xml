@@ -8,7 +8,7 @@
     <!-- ══════════════════════════════════════════════════════════════
          BLE Permissions
          Android 6–11  : ACCESS_FINE_LOCATION required to scan BLE
-         Android 12+   : BLUETOOTH_SCAN + BLUETOOTH_CONNECT (neverForLocation for pure BLE)
+         Android 12+   : BLUETOOTH_SCAN + BLUETOOTH_CONNECT + Location (OEM scan gating)
          Android 14+   : No new BLE permissions needed beyond 12+
     ══════════════════════════════════════════════════════════════ -->
 
@@ -19,19 +19,20 @@
         android:maxSdkVersion="30" />
 
     <!-- Android 12+ (API 31+) BLE permissions -->
+    <!-- NO neverForLocation flag: with it, many OEMs (vivo/Funtouch)
+         silently return zero scan results and strip location-bearing
+         adverts. R2 BLE therefore also requests Location permission. -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
-        android:usesPermissionFlags="neverForLocation"
         tools:targetApi="s" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"
         tools:targetApi="s" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"
         tools:targetApi="s" />
 
-    <!-- Location: required on Android ≤ 11 for BLE scanning -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"
-        android:maxSdkVersion="30" />
+    <!-- Location: required on Android <= 11 by OS rule, and on 12+ many
+         OEMs still gate BLE scan results behind it. No maxSdkVersion. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- General networking / device state -->
     <uses-permission android:name="android.permission.INTERNET" />
