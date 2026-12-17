@@ -9,6 +9,7 @@ import '../../ble_theme.dart';
 import '../../services/ble_log_service.dart';
 import '../../services/ble_scan_engine.dart';
 import '../../services/permission_service.dart';
+import '../../widgets/ble_animations.dart';
 
 // ══════════════════════════════════════════════════════════════
 // SCANNER TAB – nRF Connect-style BLE scanner
@@ -409,8 +410,8 @@ class _BleScannerTabState extends State<BleScannerTab>
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.6)),
         ),
-        for (final d in bonded)
-          Container(
+        for (var i = 0; i < bonded.length; i++)
+          EntryAnimation(index: i, child: Container(
             margin: const EdgeInsets.only(bottom: 8),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
@@ -421,7 +422,7 @@ class _BleScannerTabState extends State<BleScannerTab>
             child: Row(
               children: [
                 Icon(
-                  d.isClassicAudio
+                  bonded[i].isClassicAudio
                       ? Icons.headphones_rounded
                       : Icons.bluetooth_connected_rounded,
                   color: BleTheme.accentGreen,
@@ -432,15 +433,15 @@ class _BleScannerTabState extends State<BleScannerTab>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(d.displayName,
+                      Text(bonded[i].displayName,
                           style: const TextStyle(
                               color: BleTheme.textPrimary,
                               fontWeight: FontWeight.w600,
                               fontSize: 14)),
-                      Text('${d.address} · ${d.typeLabel}',
+                      Text('${bonded[i].address} · ${bonded[i].typeLabel}',
                           style: const TextStyle(
                               color: BleTheme.textSecondary, fontSize: 12)),
-                      if (d.isClassicAudio)
+                      if (bonded[i].isClassicAudio)
                         const Text(
                             'Classic audio — will not appear in BLE scan while paired/connected. Pairing mode me dalo to scan me dikhega.',
                             style: TextStyle(
@@ -449,12 +450,12 @@ class _BleScannerTabState extends State<BleScannerTab>
                   ),
                 ),
                 TextButton(
-                  onPressed: () => widget.onConnectTap(d.address),
+                  onPressed: () => widget.onConnectTap(bonded[i].address),
                   child: const Text('Inspect'),
                 ),
               ],
             ),
-          ),
+          )),
       ],
     );
   }
@@ -820,12 +821,8 @@ class _BleScannerTabState extends State<BleScannerTab>
             return ListView(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               children: [
-                const SizedBox(height: 36),
-                Icon(
-                  _isScanning ? Icons.radar : Icons.bluetooth_disabled,
-                  size: 64,
-                  color: BleTheme.textMuted,
-                ),
+                const SizedBox(height: 24),
+                Center(child: RadarPulse(active: _isScanning, size: 132)),
                 const SizedBox(height: 16),
                 Text(
                   _isScanning
@@ -868,16 +865,20 @@ class _BleScannerTabState extends State<BleScannerTab>
           return ListView(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             children: [
-              for (final r in _sorted)
-                _DeviceCard(
-                  result: r,
-                  seenCount: _seenCount[r.device.remoteId.toString()] ?? 1,
+              for (var i = 0; i < _sorted.length; i++)
+                EntryAnimation(
+                  key: ValueKey('entry_${_sorted[i].device.remoteId}'),
+                  index: i,
+                  child: _DeviceCard(
+                  result: _sorted[i],
+                  seenCount: _seenCount[_sorted[i].device.remoteId.toString()] ?? 1,
                   onConnectTap: widget.onConnectTap,
                   onDiagnoseTap: widget.onDiagnoseTap,
                   onMonitorTap: _showMonitorDialog,
                   isMonitoring:
-                      _alertTargetId == r.device.remoteId.toString(),
+                      _alertTargetId == _sorted[i].device.remoteId.toString(),
                   logService: widget.logService,
+                  ),
                 ),
               _bondedSection(),
             ],
