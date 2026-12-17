@@ -10,6 +10,7 @@ import 'tabs/ble_inspector_tab.dart';
 import 'tabs/ble_diagnostics_tab.dart';
 import 'tabs/ble_advertiser_tab.dart';
 import 'tabs/ble_log_tab.dart';
+import '../widgets/ble_animations.dart';
 
 // ══════════════════════════════════════════════════════════════
 // HOME SCREEN – Main scaffold with 4 tabs
@@ -260,9 +261,8 @@ class _DockItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return PressScale(
       onTap: onTap,
-      behavior: HitTestBehavior.opaque,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 380),
         curve: Curves.easeOutCubic,
