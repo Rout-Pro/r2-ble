@@ -17,8 +17,9 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings || true
+      - run: flutter test
       - run: flutter build apk --release --target-platform android-arm64
       - uses: actions/upload-artifact@v4
         with:
-          name: R2BLE-v1.0.0-apk
+          name: R2BLE-v1.0.1-apk
           path: build/app/outputs/flutter-apk/app-release.apk
